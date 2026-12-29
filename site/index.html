@@ -56,14 +56,24 @@ const SECTIONS = ["Intro", "Verse 1", "Verse 2", "Chorus 1", "Break", "Verse 3",
 const $ = (s) => document.querySelector(s), canvas = $("#ring canvas"), sky = $("#sky"), g = canvas.getContext("2d"), play = $("#play"), say = $("#say"), still = matchMedia("(prefers-reduced-motion: reduce)");
 const ICON = { play: "M7 4v16l13-8z", stop: "M6 6h12v12H6z" };
 $("#mb").textContent = (BYTES / 1e6).toFixed(0);
-let ctx, buffer, loading, source, began = 0, from = 0, wanted = false, told = "";
+let ctx, buffer, loading, source, opening = 0, began = 0, from = 0, wanted = false, told = "";
 
 const tell = (head, rest = "") => { const k = head + rest; if (k === told) return; told = k; const b = document.createElement("b"); b.textContent = head; say.replaceChildren(b, rest); };
 const face = (on) => { play.setAttribute("aria-label", on ? "Stop" : "Play"); play.querySelector("path").setAttribute("d", on ? ICON.stop : ICON.play); };
 // Seconds since the first bar, counting every time round.
 const now = () => (source ? Math.max(from, from + ctx.currentTime - began) : from);
 
+// What plays is the opening, then the loop from there on, then the loop's own first seconds. The
+// loop begins with the last chorus dying away, which only belongs there once it has been heard; the
+// opening is the same music without it, and by its end the two are one sound.
 async function load() {
+  const [loop, first] = await Promise.all([music(), fetch("opening.flac").then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); }).then((b) => ctx.decodeAudioData(b))]);
+  const n = first.length, all = new AudioBuffer({ numberOfChannels: 2, length: loop.length + n, sampleRate: RATE });
+  for (let c = 0; c < 2; c++) { const x = loop.getChannelData(c); all.copyToChannel(x, c); all.copyToChannel(first.getChannelData(c), c); all.copyToChannel(x.subarray(0, n), c, loop.length); }
+  opening = n / RATE;
+  return all;
+}
+async function music() {
   const res = await fetch("obsidian-loop.flac");
   if (!res.ok) throw new Error(res.status);
   const parts = []; let got = 0;
@@ -74,6 +84,8 @@ function halt() { source?.stop(); source = null; }
 async function start(at) {
   if (!window.AudioContext) return tell("This browser cannot play it", "Download the loop below");
   wanted = true; face(true); from = at;
+  // An iPhone's silent switch mutes Web Audio unless the page says it plays music. Only Safari has this.
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
   // The context is made inside the tap, or a phone will not let it sound.
   ctx ??= new AudioContext({ sampleRate: RATE, latencyHint: "playback" });
   ctx.resume();
@@ -83,7 +95,7 @@ async function start(at) {
     if (!wanted) return;
   }
   halt();
-  source = new AudioBufferSourceNode(ctx, { buffer, loop: true }); source.connect(ctx.destination);
+  source = new AudioBufferSourceNode(ctx, { buffer, loop: true, loopStart: opening, loopEnd: buffer.duration }); source.connect(ctx.destination);
   began = ctx.currentTime + 0.05; source.start(began, from % LONG);
 }
 function stop() { wanted = false; halt(); from = 0; face(false); tell("2 min 17 s", "then round again"); }
@@ -135,7 +147,7 @@ function frame(t) {
   if (source) tell(SECTIONS[s], round > 1 ? `Time round: ${round}` : "");
 }
 stop(); requestAnimationFrame(frame);
-window.loopPage = { get state() { return { playing: !!source, at: now(), frames: buffer?.length, rate: ctx?.sampleRate, running: ctx?.state, clock, line: (now() / BEAT / 2) % 1 }; }, get buffer() { return buffer; } };
+window.loopPage = { get state() { return { playing: !!source, at: now(), frames: buffer?.length, rate: ctx?.sampleRate, running: ctx?.state, clock, line: (now() / BEAT / 2) % 1 }; }, get buffer() { return buffer; }, get source() { return source; } };
 </script>
 </body>
 </html>

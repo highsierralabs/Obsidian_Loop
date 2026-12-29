@@ -23,6 +23,8 @@ async function run(engine) {
     const c = await b.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2, ...(engine === "firefox" ? {} : { isMobile: true, hasTouch: true }) }), p = await c.newPage(), hosts = new Set();
     p.on("pageerror", (e) => bad.push(`page error: ${e.message}`)); p.on("console", (m) => m.type() === "error" && bad.push(`console: ${m.text()}`));
     p.on("request", (q) => { if (!q.url().startsWith("data:")) hosts.add(new URL(q.url()).host); });
+    // Stands in for Safari's audio session, and notes what it was set to when the sound was opened.
+    await p.addInitScript(() => { if (!window.AudioContext) return; const s = { type: "auto" }; Object.defineProperty(navigator, "audioSession", { value: s, configurable: true }); const A = window.AudioContext; window.AudioContext = class extends A { constructor(o) { super(o); window.sessionType = s.type; } }; });
     await p.goto(url); await p.waitForTimeout(300);
     if (shots) await p.screenshot({ path: join(shots, `${engine}-phone.png`) });
     // A new window for each size: Playwright's Firefox hangs when a narrow one is resized.
@@ -39,23 +41,36 @@ async function run(engine) {
     // Playwright's WebKit for Windows is built without Web Audio: only its layout and message can be checked.
     if (!(await p.evaluate(() => "AudioContext" in window))) { want((await p.textContent("#say")).includes("cannot play"), "no message without Web Audio"); console.log(`${engine}: ${bad.length ? `FAIL\n  ${bad.join("\n  ")}` : "ok for layout; NOT CHECKED: playback, this build has no Web Audio"}`); return; }
     await p.waitForFunction(() => window.loopPage.state.playing, null, { timeout: 30000 });
+    want((await p.evaluate(() => window.sessionType)) === "playback", "an iPhone on silent would mute it");
+    // And without one, as in every other browser.
+    { const d = await b.newContext(), q = await d.newPage(); q.on("pageerror", (e) => bad.push(`page error with no audio session: ${e.message}`)); await q.goto(url); await q.click("#play"); await q.waitForFunction(() => window.loopPage.state.playing, null, { timeout: 30000 }).catch(() => bad.push("does not play with no audio session")); await d.close(); }
     step = "join";
     // Straight to the last second, then over the join.
     await p.evaluate(() => { const r = document.querySelector("#ring canvas").getBoundingClientRect(), a = -0.045; document.querySelector("#ring canvas").dispatchEvent(new MouseEvent("click", { clientX: r.left + r.width / 2 + Math.sin(a) * r.width * 0.4, clientY: r.top + r.height / 2 - Math.cos(a) * r.width * 0.4 })); });
     const s0 = await p.evaluate(() => window.loopPage.state); await p.waitForTimeout(2500); const s1 = await p.evaluate(() => window.loopPage.state), said = await p.textContent("#say");
-    want(s1.frames === 6582912, `decoded to ${s1.frames} samples, not 6582912`); want(s1.rate === 48000, `plays at ${s1.rate}`); want(s1.running === "running", `audio is ${s1.running}`);
+    want(s1.frames === 6582912 + 144000, `holds ${s1.frames} samples, not the loop and three seconds`); want(s1.rate === 48000, `plays at ${s1.rate}`); want(s1.running === "running", `audio is ${s1.running}`);
     want(s0.at < 6582912 / 48000 && s1.at > 6582912 / 48000, `did not cross the join: ${s0.at} to ${s1.at}`); want(said.includes("Time round: 2"), `says "${said}"`);
     // The grid is one line on for every two beats, whatever the clock read when the music began.
     for (let k = 0; k < 5; k++) { await p.waitForTimeout(130); const s = await p.evaluate(() => new Promise((ok) => requestAnimationFrame(() => ok(window.loopPage.state)))), off = Math.abs(((s.clock / 1000 - s.line + 1.5) % 1) - 0.5); want(off < 0.06, `the grid is ${off.toFixed(3)} of a line off the beat`); }
     step = "less motion"; { const d = await b.newContext({ reducedMotion: "reduce" }), q = await d.newPage(); await q.goto(url); const a = await q.evaluate(() => window.loopPage.state.clock); await q.waitForTimeout(500); want(a === (await q.evaluate(() => window.loopPage.state.clock)), "the scene moves with reduced motion on"); await d.close(); }
     step = "section"; await p.click("nav button:nth-child(7)"); await p.waitForTimeout(400); want((await p.textContent("#say")).startsWith("Chorus 2"), "a section button does not go there");
     if (shots) await p.screenshot({ path: join(shots, `${engine}-playing.png`) });
-    // What the browser really plays at the join, sample for sample, against the file's end and start.
-    step = "seam"; const seam = await p.evaluate(async () => { const B = window.loopPage.buffer, o = new OfflineAudioContext(2, 9600, 48000), s = new AudioBufferSourceNode(o, { buffer: B, loop: true }); s.connect(o.destination); s.start(0, (B.length - 4800) / 48000); const y = await o.startRendering(); let m = 0; for (let c = 0; c < 2; c++) { const x = B.getChannelData(c), z = y.getChannelData(c); for (let i = 0; i < 9600; i++) m = Math.max(m, Math.abs(z[i] - x[(B.length - 4800 + i) % B.length])); } return m; });
-    want(seam < 1e-3, `the join plays ${seam} away from the file`);
+    // What the browser really plays, sample for sample: the opening and then the loop at the start,
+    // and the file's end and start at the join.
+    step = "seam"; const seam = await p.evaluate(async () => { const live = window.loopPage.source, N = 6582912, get = async (f) => new OfflineAudioContext(2, 1, 48000).decodeAudioData(await (await fetch(f)).arrayBuffer()), [F, P] = await Promise.all([get("obsidian-loop.flac"), get("opening.flac")]);
+      const play = async (from, long) => { const o = new OfflineAudioContext(2, long, 48000), s = new AudioBufferSourceNode(o, { buffer: live.buffer, loop: live.loop, loopStart: live.loopStart, loopEnd: live.loopEnd }); s.connect(o.destination); s.start(0, from / 48000); return o.startRendering(); };
+      const far = (y, want) => { let m = 0; for (let c = 0; c < 2; c++) { const z = y.getChannelData(c), w = want(c); for (let i = 0; i < z.length; i++) m = Math.max(m, Math.abs(z[i] - w(i))); } return m; };
+      const start = far(await play(0, 192000), (c) => { const a = P.getChannelData(c), b = F.getChannelData(c); return (i) => (i < P.length ? a[i] : b[i]); });
+      // From just before the end, over the join and past where the opening stopped.
+      const join = far(await play(N - 4800, 196800), (c) => { const b = F.getChannelData(c); return (i) => b[(N - 4800 + i) % N]; });
+      let echo = 0, own = 0; for (let i = 0; i < 12000; i++) { echo += F.getChannelData(0)[i] ** 2; own += (F.getChannelData(0)[i] - P.getChannelData(0)[i]) ** 2; }
+      let step = 0; for (let i = P.length - 24000; i < P.length; i++) step = Math.max(step, Math.abs(P.getChannelData(0)[i] - F.getChannelData(0)[i]));
+      return { start, join, tail: own / echo, step }; });
+    want(seam.start < 1e-3, `the start plays ${seam.start} away from the opening and the loop`); want(seam.join < 1e-3, `the join plays ${seam.join} away from the file`);
+    want(seam.tail > 0.05, "the opening still has the last chorus in it"); want(seam.step < 1e-3, `the opening ends ${seam.step} away from the loop`);
     step = "stop"; await p.click("#play"); want(!(await p.evaluate(() => window.loopPage.state.playing)), "stop does not stop");
     want([...hosts].every((h) => h === new URL(url).host), `asks other sites: ${[...hosts]}`);
-    console.log(`${engine}: ${bad.length ? `FAIL\n  ${bad.join("\n  ")}` : `ok (join within ${seam.toExponential(1)})`}`);
+    console.log(`${engine}: ${bad.length ? `FAIL\n  ${bad.join("\n  ")}` : `ok (start within ${seam.start.toExponential(1)}, join within ${seam.join.toExponential(1)}, opening meets loop within ${seam.step.toExponential(1)})`}`);
   })()]); } catch (e) { bad.push(e.message); console.log(`${engine}: FAIL\n  ${bad.join("\n  ")}`); } finally { clearTimeout(late); await Promise.race([b.close(), new Promise((ok) => setTimeout(ok, 5000))]); }
   return !bad.length;
 }
