@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Obsidian 93.3: an endless darksynth loop</title>
+<meta name="description" content="Two minutes of darksynth from Synthwave City that never end. Press play.">
+<meta name="theme-color" content="#04010d">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Obsidian 93.3">
+<meta property="og:description" content="Two minutes of darksynth from Synthwave City that never end.">
+<meta property="og:url" content="https://highsierralabs.github.io/Obsidian_Loop/">
+<meta property="og:image" content="https://highsierralabs.github.io/Obsidian_Loop/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%23ff4fd8' stroke-width='5'/%3E%3C/svg%3E">
+<style>
+:root{--ground:#04010d;--text:#fbf3fb;--soft:#cbbbd8;--line:#57406f;--hot:#ff4fd8;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;background:var(--ground);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem;padding:max(1.25rem,env(safe-area-inset-top)) 1.25rem max(1.5rem,env(safe-area-inset-bottom))}
+header{text-align:center;text-shadow:0 0 3px #12052c,0 0 6px #12052c,0 0 12px #12052c,0 0 12px #12052c}
+h1{font-size:clamp(1.7rem,6vw,2.4rem);line-height:1.1;font-weight:650;margin:0}
+header p{margin:.4rem 0 0;color:var(--soft);text-wrap:balance}
+#ring{position:relative;width:min(88vw,50svh,520px);min-width:260px;aspect-ratio:1}
+#sky{position:fixed;inset:0;width:100%;height:100%;z-index:-1}
+#ring canvas{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;touch-action:manipulation}
+#play{position:absolute;inset:0;margin:auto;width:84px;height:84px;border-radius:50%;border:0;background:#0b0219;color:#fff47a;cursor:pointer;display:grid;place-items:center}
+#play:hover{background:#28093f}
+#play svg{width:34px;height:34px;fill:currentColor}
+#panel{width:min(100%,480px);background:#0b0219e6;border-radius:8px;padding:.8rem 1rem .7rem;display:grid;gap:.7rem;justify-items:center}
+#say{min-height:1.5em;margin:0;color:var(--soft);font-variant-numeric:tabular-nums;text-align:center}
+#say b{color:var(--text);font-weight:600;margin-right:.6em}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;width:100%}
+nav button{font:inherit;font-size:clamp(.8rem,3.8vw,.95rem);min-height:44px;padding:0 .2rem;white-space:nowrap;color:var(--soft);background:none;border:1px solid var(--line);border-radius:4px;cursor:pointer}
+nav button:hover{color:var(--text);border-color:var(--soft)}
+nav button[aria-current=true]{color:var(--text);border-color:var(--hot)}
+:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+footer{color:var(--soft);font-size:.9rem;text-align:center;}
+footer p{margin:0;display:flex;flex-wrap:wrap;justify-content:center;column-gap:1.2rem}
+footer p+p{display:block}
+a{color:var(--text);text-underline-offset:.2em;display:inline-block;padding:.35rem 0}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<header><h1>Obsidian 93.3</h1><p>Darksynth from Synthwave City, on a loop with no end</p></header>
+<div id="ring"><canvas aria-hidden="true"></canvas>
+<button id="play" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg></button></div>
+<div id="panel"><p id="say" role="status"></p>
+<nav aria-label="Jump to a section"></nav>
+<footer><p><span><a href="obsidian-loop.flac" download>Get the loop</a> (FLAC, <span id="mb"></span> MB)</span> <span><a href="obsidian-loop.openprod" download>Get the project</a> (OpenProd, 0.4 MB)</span></p>
+<p>From <a href="https://highsierralabs.github.io/Synthwave_City/">Synthwave City</a>, made with <a href="https://github.com/torinvdb/OpenProd">OpenProd</a></p></footer></div>
+<script type="module">
+import { BYTES, FRAMES, LEVELS } from "./levels.js";
+import { drawScene } from "./scene.js";
+const SECTIONS = ["Intro", "Verse 1", "Verse 2", "Chorus 1", "Break", "Verse 3", "Chorus 2", "Chorus 3"], RATE = 48000, LONG = FRAMES / RATE;
+const $ = (s) => document.querySelector(s), canvas = $("#ring canvas"), sky = $("#sky"), g = canvas.getContext("2d"), play = $("#play"), say = $("#say"), still = matchMedia("(prefers-reduced-motion: reduce)");
+const ICON = { play: "M7 4v16l13-8z", stop: "M6 6h12v12H6z" };
+$("#mb").textContent = (BYTES / 1e6).toFixed(0);
+let ctx, buffer, loading, source, began = 0, from = 0, wanted = false, told = "";
+
+const tell = (head, rest = "") => { const k = head + rest; if (k === told) return; told = k; const b = document.createElement("b"); b.textContent = head; say.replaceChildren(b, rest); };
+const face = (on) => { play.setAttribute("aria-label", on ? "Stop" : "Play"); play.querySelector("path").setAttribute("d", on ? ICON.stop : ICON.play); };
+// Seconds since the first bar, counting every time round.
+const now = () => (source ? Math.max(from, from + ctx.currentTime - began) : from);
+
+async function load() {
+  const res = await fetch("obsidian-loop.flac");
+  if (!res.ok) throw new Error(res.status);
+  const parts = []; let got = 0;
+  for (const r = res.body.getReader(); ;) { const { done, value } = await r.read(); if (done) break; parts.push(value); got += value.length; if (wanted) tell("Loading", `${Math.min(99, Math.round((got / BYTES) * 100))}%`); }
+  return ctx.decodeAudioData(await new Blob(parts).arrayBuffer());
+}
+function halt() { source?.stop(); source = null; }
+async function start(at) {
+  if (!window.AudioContext) return tell("This browser cannot play it", "Download the loop below");
+  wanted = true; face(true); from = at;
+  // The context is made inside the tap, or a phone will not let it sound.
+  ctx ??= new AudioContext({ sampleRate: RATE, latencyHint: "playback" });
+  ctx.resume();
+  if (!buffer) {
+    tell("Loading");
+    try { buffer = await (loading ??= load()); } catch { loading = null; stop(); tell("Could not load", "Check the connection, then press play"); return; }
+    if (!wanted) return;
+  }
+  halt();
+  source = new AudioBufferSourceNode(ctx, { buffer, loop: true }); source.connect(ctx.destination);
+  began = ctx.currentTime + 0.05; source.start(began, from % LONG);
+}
+function stop() { wanted = false; halt(); from = 0; face(false); tell("2 min 17 s", "then round again"); }
+play.onclick = () => (wanted ? stop() : start(0));
+SECTIONS.forEach((name, i) => { const b = document.createElement("button"); b.textContent = name; b.onclick = () => start((i * LONG) / SECTIONS.length); $("nav").append(b); });
+const chips = [...document.querySelectorAll("nav button")];
+canvas.onclick = (e) => { const r = canvas.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2; if (Math.hypot(x, y) > r.width * 0.28) start((((Math.atan2(x, -y) / (2 * Math.PI) + 1) % 1)) * LONG); };
+
+// The ring: one tick for each eighth of a bar, as long as the music there is loud. The join is at the top.
+function draw() {
+  const size = canvas.clientWidth, dpr = Math.min(3, devicePixelRatio || 1);
+  if (canvas.width !== Math.round(size * dpr)) canvas.width = canvas.height = Math.round(size * dpr);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, size, size); g.translate(size / 2, size / 2); g.lineCap = "butt";
+  const n = LEVELS.length, at = (now() % LONG) / LONG, inner = size * 0.33, room = size * 0.15, live = !!source;
+  for (let i = 0; i < n; i++) {
+    const a = ((i + 0.5) / n) * 2 * Math.PI, behind = ((at - i / n) % 1 + 1) % 1, seam = i % (n / 8) === 0;
+    const heat = live ? Math.max(0, 1 - behind * 5) : 0, long = room * (0.08 + 0.92 * LEVELS[i] ** 2);
+    g.strokeStyle = live && i / n <= at ? `rgb(255,${Math.round(170 + 80 * heat)},${Math.round(80 + 130 * heat)})` : "#d9c8f078";
+    g.lineWidth = (2 * Math.PI * inner) / n * 0.62;
+    g.beginPath(); g.moveTo(Math.sin(a) * inner, -Math.cos(a) * inner); g.lineTo(Math.sin(a) * (inner + long), -Math.cos(a) * (inner + long)); g.stroke();
+    if (seam) { const b = (i / n) * 2 * Math.PI; g.strokeStyle = i ? "#e7d8f5" : "#fff"; g.lineWidth = i ? 1.5 : 3; g.beginPath(); g.moveTo(Math.sin(b) * inner * 0.94, -Math.cos(b) * inner * 0.94); g.lineTo(Math.sin(b) * inner * 0.99, -Math.cos(b) * inner * 0.99); g.stroke(); }
+  }
+  if (live) { const b = at * 2 * Math.PI; g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.moveTo(Math.sin(b) * inner * 0.98, -Math.cos(b) * inner * 0.98); g.lineTo(Math.sin(b) * (inner + room), -Math.cos(b) * (inner + room)); g.stroke(); }
+}
+// The scene's clock runs in milliseconds and its grid moves one line in 1000. With the music playing
+// that is two beats, counted from the audio, so the lines keep time. A start moves the clock on by
+// less than one line; when the music stops it carries on by itself.
+const BEAT = LONG / 256;
+let clock = 3000, before = 0, base = null, tied = null;
+function scene(t) {
+  if (still.matches) clock = 3000;
+  else if (source) {
+    const music = (now() / BEAT) * 500;
+    if (tied !== source) { tied = source; base = Math.ceil((clock - music) / 1000) * 1000; }
+    clock = base + music;
+  } else clock += Math.min(100, t - before);
+  before = t;
+  const r = canvas.getBoundingClientRect();
+  drawScene(sky, clock, r.left + r.width / 2, r.top + r.height / 2, r.width * 0.285);
+}
+let last = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  scene(t);
+  if (t - last < (still.matches ? 500 : 30)) return;
+  last = t; draw();
+  const x = now(), s = Math.floor(((x % LONG) / LONG) * SECTIONS.length), round = Math.floor(x / LONG) + 1;
+  chips.forEach((c, i) => c.setAttribute("aria-current", !!source && i === s));
+  if (source) tell(SECTIONS[s], round > 1 ? `Time round: ${round}` : "");
+}
+stop(); requestAnimationFrame(frame);
+window.loopPage = { get state() { return { playing: !!source, at: now(), frames: buffer?.length, rate: ctx?.sampleRate, running: ctx?.state, clock, line: (now() / BEAT / 2) % 1 }; }, get buffer() { return buffer; } };
+</script>
+</body>
+</html>
